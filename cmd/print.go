@@ -9,9 +9,9 @@ import (
 
 var (
 	deviceIndex int
-	qrCode    bool
-	imgPrint  bool
-	force    bool
+	qrCode     bool
+	imgPrint   bool
+	force     bool
 )
 
 var printCmd = &cobra.Command{
@@ -20,7 +20,6 @@ var printCmd = &cobra.Command{
 	Long:  `将文本内容发送到咕咕机打印`,
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		// 强制刷新配置
 		if force {
 			if err := internal.RefreshConfig(); err != nil {
 				return fmt.Errorf("刷新配置失败: %w", err)
@@ -57,14 +56,14 @@ var printCmd = &cobra.Command{
 			if err != nil {
 				return fmt.Errorf("生成二维码失败: %w", err)
 			}
-			printContent = fmt.Sprintf("<image src=%s />", qrURL)
+			printContent = fmt.Sprintf("<img src='%s' />", qrURL)
 		}
 
 		if imgPrint {
-			printContent = fmt.Sprintf("<image src=%s />", content)
+			printContent = fmt.Sprintf("<img src='%s' />", content)
 		}
 
-		err = internal.PrintContent(userInfo.UserId, userInfo.UserName, devices[deviceIndex].SmartGuid, printContent)
+		err = internal.PrintText(userInfo.UserId, userInfo.UserName, devices[deviceIndex].SmartGuid, printContent)
 		if err != nil {
 			return fmt.Errorf("打印失败: %w", err)
 		}

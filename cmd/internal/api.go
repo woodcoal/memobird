@@ -33,6 +33,7 @@ func init() {
 			TLSClientConfig: &tls.Config{
 				InsecureSkipVerify: true,
 			},
+			DisableKeepAlives: true,
 		},
 	}
 }
@@ -355,8 +356,45 @@ func CreateQRCode(userCode, content string) (string, error) {
 	return qrResp.ImgURL, nil
 }
 
-// PrintContent 打印内容（使用缓存的信息）
-func PrintContent(userId, userName, smartGuid, printContent string) error {
+// doPrint 执行打印请求
+func doPrint(cookies string, data url.Values) error {
+	// 第一次提交
+	req1, _ := http.NewRequest("POST", DBInterfaceURL, strings.NewReader(data.Encode()))
+	req1.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+	req1.Header.Set("X-Requested-With", "XMLHttpRequest")
+	req1.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+	req1.Header.Set("Referer", MailListPageURL)
+	req1.Header.Set("Cookie", cookies)
+	httpClient.Do(req1)
+
+	// 第二次提交
+	req2, _ := http.NewRequest("POST", DBInterfaceURL, strings.NewReader(data.Encode()))
+	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+	req2.Header.Set("X-Requested-With", "XMLHttpRequest")
+	req2.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+	req2.Header.Set("Referer", MailListPageURL)
+	req2.Header.Set("Cookie", cookies)
+
+	resp2, err := httpClient.Do(req2)
+	if err != nil {
+		return fmt.Errorf("打印请求失败: %w", err)
+	}
+	defer resp2.Body.Close()
+
+	body, _ := io.ReadAll(resp2.Body)
+
+	var printResult PrintResponse
+	json.Unmarshal(body, &printResult)
+
+	if !checkCode(printResult.Code) {
+		return fmt.Errorf("打印失败: code=%v, message=%s", printResult.Code, printResult.Message)
+	}
+
+	return nil
+}
+
+// PrintText 打印文本（直接发送，使用缓存的 cookies）
+func PrintText(userId, userName, smartGuid, printContent string) error {
 	config, err := LoadConfig()
 	if err != nil {
 		return fmt.Errorf("请先登录: %w", err)
@@ -374,58 +412,10 @@ func PrintContent(userId, userName, smartGuid, printContent string) error {
 	data.Set("toUserId", toUserId)
 	data.Set("toUserName", url.QueryEscape(toUserName))
 	data.Set("guidList", guidList)
-	data.Set("printContent", url.QueryEscape(printContent))
+	data.Set("printContent", printContent)
 	data.Set("t", fmt.Sprintf("%d", time.Now().UnixMilli()))
 
-	req, err := http.NewRequest("POST", DBInterfaceURL, strings.NewReader(data.Encode()))
-	if err != nil {
-		return fmt.Errorf("创建请求失败: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
-	req.Header.Set("Referer", MailListPageURL)
-	req.Header.Set("Cookie", cookies)
-
-	// 第一次提交（咕咕机接口 bug，需要提交两次才生效）
-	_, err = httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("打印请求失败: %w", err)
-	}
-
-	// 第二次提交
-	req2, err := http.NewRequest("POST", DBInterfaceURL, strings.NewReader(data.Encode()))
-	if err != nil {
-		return fmt.Errorf("创建请求失败: %w", err)
-	}
-	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-	req2.Header.Set("X-Requested-With", "XMLHttpRequest")
-	req2.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
-	req2.Header.Set("Referer", MailListPageURL)
-	req2.Header.Set("Cookie", cookies)
-
-	resp2, err := httpClient.Do(req2)
-	if err != nil {
-		return fmt.Errorf("打印请求失败: %w", err)
-	}
-	defer resp2.Body.Close()
-
-	body, err := io.ReadAll(resp2.Body)
-	if err != nil {
-		return fmt.Errorf("读取响应失败: %w", err)
-	}
-
-	var printResult PrintResponse
-	if err := json.Unmarshal(body, &printResult); err != nil {
-		return fmt.Errorf("解析响应失败: %w", err, string(body))
-	}
-
-	if !checkCode(printResult.Code) {
-		return fmt.Errorf("打印失败: code=%v, message=%s", printResult.Code, printResult.Message)
-	}
-
-	return nil
+	return doPrint(cookies, data)
 }
 
 // LoadConfig 从文件加载配置
