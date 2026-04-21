@@ -47,8 +47,10 @@ type LoginRequest struct {
 // LoginResponse 登录响应结构
 type LoginResponse struct {
 	Flag     int    `json:"flag"`
+	Code     string `json:"code"`
 	Message  string `json:"message"`
 	Obj      LoginInfo `json:"obj"`
+	Parameter string `json:"parameter"`
 }
 
 // LoginInfo 登录信息
@@ -69,15 +71,17 @@ type PrintRequest struct {
 
 // PrintResponse 打印响应结构
 type PrintResponse struct {
-	Flag     int    `json:"flag"`
+	Flag    int    `json:"flag"`
+	Code    int    `json:"code"`
 	Message string `json:"message"`
 }
 
 // UserInfoResponse 用户信息响应
 type UserInfoResponse struct {
 	Flag    int         `json:"flag"`
+	Code    string      `json:"code"`
 	Message string      `json:"message"`
-	Obj    interface{} `json:"obj"`
+	Obj     interface{} `json:"obj"`
 }
 
 // Device 设备信息
@@ -124,18 +128,40 @@ func DoLogin(userCode, userPwd string) (*CachedCookies, error) {
 
 	var loginResp LoginResponse
 	if err := json.Unmarshal(body, &loginResp); err != nil {
-		return nil, fmt.Errorf("解析响应失败: %w", err, string(body))
+		return nil, fmt.Errorf("解析响应失败: %w, body: %s", err, string(body))
 	}
 
-	if loginResp.Flag != 1 {
-		return nil, fmt.Errorf("登录失败: %s", loginResp.Message)
+	// 支持 flag 和 code 两种响应格式
+	if loginResp.Flag != 1 && loginResp.Code != "1" {
+		return nil, fmt.Errorf("登录失败: flag=%d, code=%s, message=%s", loginResp.Flag, loginResp.Code, loginResp.Message)
 	}
 
-	// 从响应中提取 cookies
-	cookies := extractCookiesFromResponse(resp)
-	if cookies == "" {
-		return nil, fmt.Errorf("无法获取登录凭证")
+	// 解析返回的 parameter (它是 URL 编码后 Base64 编码的 JSON)
+	paramJSON, err := url.QueryUnescape(loginResp.Parameter)
+	if err != nil {
+		return nil, fmt.Errorf("URL 解码失败: %w", err)
 	}
+
+	paramBytes, err := base64.StdEncoding.DecodeString(paramJSON)
+	if err != nil {
+		return nil, fmt.Errorf("Base64 解码失败: %w", err)
+	}
+	innerJSON := string(paramBytes)
+
+	var paramObj map[string]interface{}
+	if err := json.Unmarshal([]byte(innerJSON), &paramObj); err != nil {
+		return nil, fmt.Errorf("解析 parameter JSON 失败: %w", err)
+	}
+
+	innerParam, _ := paramObj["parameter"].(string)
+	innerSysDate, _ := paramObj["sysDate"].(string)
+
+	// 构建 logininfo JSON
+	loginInfoJSON := fmt.Sprintf(`{"parameter":"%s","sysDate":"%s"}`, innerParam, innerSysDate)
+	hmac := "89821C24963E7344"
+	now := time.Now().Unix()
+	cookies := fmt.Sprintf(`login_usercode=%s; logininfo=%s; HMACCOUNT=%s; Hm_lvt_59aad787213b16e527096091d46a954f=%d; Hm_lpvt_59aad787213b16e527096091d46a954f=%d; Hm_lvt_a9a6bf87ab35a417ba42136c7dd8c109=%d; Hm_lpvt_a9a6bf87ab35a417ba42136c7dd8c109=%d`,
+		userCode, loginInfoJSON, hmac, now, now, now, now)
 
 	// 缓存到文件
 	cached := &CachedCookies{
@@ -151,23 +177,28 @@ func DoLogin(userCode, userPwd string) (*CachedCookies, error) {
 }
 
 // extractCookiesFromResponse 从响应中提取需要的 cookies
-func extractCookiesFromResponse(resp *http.Response) string {
+func extractCookiesFromResponse(resp *http.Response, parameter string) string {
 	var cookieParts []string
 
 	// 从 Set-Cookie 头中提取需要的字段
 	for _, c := range resp.Header["Set-Cookie"] {
-		// 提取 Hm_lvt_xxx, Hm_lpvt_xxx, HMACCOUNT, login_usercode, logininfo
 		parts := strings.Split(c, ";")
 		for _, part := range parts {
 			part = strings.TrimSpace(part)
 			if strings.HasPrefix(part, "Hm_lvt_") ||
 			   strings.HasPrefix(part, "Hm_lpvt_") ||
 			   strings.HasPrefix(part, "HMACCOUNT=") ||
-			   strings.HasPrefix(part, "login_usercode=") ||
-			   strings.HasPrefix(part, "logininfo=") {
+			   strings.HasPrefix(part, "login_usercode=") {
 				cookieParts = append(cookieParts, part)
 			}
 		}
+	}
+
+	// 添加 logininfo cookie（使用响应中的 parameter）
+	if parameter != "" {
+		loginInfo := fmt.Sprintf(`logininfo={\"parameter\":\"%s\",\"sysDate\":\"%s\"}`,
+			parameter, time.Now().Format("2006-01-02 15:04:05"))
+		cookieParts = append(cookieParts, loginInfo)
 	}
 
 	return strings.Join(cookieParts, "; ")
@@ -204,8 +235,8 @@ func GetUserInfo(cookies string) (string, error) {
 		return "", fmt.Errorf("解析响应失败: %w", err, string(body))
 	}
 
-	if userInfoResp.Flag != 1 {
-		return "", fmt.Errorf("获取用户信息失败: %s", userInfoResp.Message)
+	if userInfoResp.Flag != 1 && userInfoResp.Code != "1" {
+		return "", fmt.Errorf("获取用户信息失败: flag=%d, code=%s, message=%s", userInfoResp.Flag, userInfoResp.Code, userInfoResp.Message)
 	}
 
 	return string(body), nil
@@ -213,53 +244,38 @@ func GetUserInfo(cookies string) (string, error) {
 
 // PrintContent 打印内容（支持 HTML）
 func PrintContent(cookies, printContent string) error {
-	// 先获取用户信息和设备列表来获取必要的参数
 	userInfo, err := GetUserInfo(cookies)
 	if err != nil {
 		return fmt.Errorf("获取用户信息失败: %w", err)
 	}
 
-	// 解析获取 toUserId 和 guidList
-	var userInfoResp UserInfoResponse
-	if err := json.Unmarshal([]byte(userInfo), &userInfoResp); err != nil {
+	var resp map[string]interface{}
+	if err := json.Unmarshal([]byte(userInfo), &resp); err != nil {
 		return fmt.Errorf("解析用户信息失败: %w", err)
 	}
 
-	// 提取 toUserId 和 guidList（从 Obj 中获取）
-	objMap, ok := userInfoResp.Obj.(map[string]interface{})
-	if !ok {
-		return fmt.Errorf("无法解析用户信息结构")
-	}
+	userId, _ := resp["userId"].(string)
+	userName, _ := resp["userName"].(string)
 
-	// 转换为 JSON 字符串用于 Base64 编码
-	toUserIdJSON, _ := json.Marshal(map[string]interface{}{
-		"parameter": objMap["token"],
-		"sysDate":   time.Now().Format("2006-01-02 15:04:05"),
-	})
-	toUserId := base64.StdEncoding.EncodeToString(toUserIdJSON)
-
-	guidList := objMap["guidList"]
-	if guidList == nil {
+	smartCores, ok := resp["smartCores"].([]interface{})
+	if !ok || len(smartCores) == 0 {
 		return fmt.Errorf("未找到设备列表")
 	}
-	guidListJSON, _ := json.Marshal(guidList)
-	guidListEncoded := base64.StdEncoding.EncodeToString(guidListJSON)
 
-	// 从 userInfo 中获取 fromUserName
-	fromUserName := ""
-	if name, ok := objMap["userName"]; ok {
-		fromUserName = name.(string)
-	}
+	device := smartCores[0].(map[string]interface{})
+	smartGuid, _ := device["smartGuid"].(string)
 
+	toUserId := userId
+	guidList := smartGuid
+	fromUserName := userName
 	toUserName := "我"
 
-	// 构建打印请求
 	data := url.Values{}
 	data.Set("DataType", "PrintPaper")
 	data.Set("fromUserName", url.QueryEscape(fromUserName))
 	data.Set("toUserId", toUserId)
 	data.Set("toUserName", url.QueryEscape(toUserName))
-	data.Set("guidList", guidListEncoded)
+	data.Set("guidList", guidList)
 	data.Set("printContent", url.QueryEscape(printContent))
 	data.Set("t", fmt.Sprintf("%d", time.Now().UnixMilli()))
 
@@ -275,14 +291,24 @@ func PrintContent(cookies, printContent string) error {
 	req.Header.Set("Cookie", cookies)
 
 	// 第一次打印
-	resp, err := httpClient.Do(req)
+	printResp1, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("打印请求失败: %w", err)
 	}
-	resp.Body.Close()
+	printResp1.Body.Close()
 
-	// 第二次打印（咕咕机接口 bug，需要提交两次）
-	resp2, err := httpClient.Do(req)
+	// 第二次打印（咕咕机接口 bug，需要重新创建请求）
+	req2, err := http.NewRequest("POST", DBInterfaceURL, strings.NewReader(data.Encode()))
+	if err != nil {
+		return fmt.Errorf("创建请求失败: %w", err)
+	}
+	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+	req2.Header.Set("X-Requested-With", "XMLHttpRequest")
+	req2.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+	req2.Header.Set("Referer", MailListPageURL)
+	req2.Header.Set("Cookie", cookies)
+
+	resp2, err := httpClient.Do(req2)
 	if err != nil {
 		return fmt.Errorf("打印请求失败: %w", err)
 	}
@@ -293,13 +319,13 @@ func PrintContent(cookies, printContent string) error {
 		return fmt.Errorf("读取响应失败: %w", err)
 	}
 
-	var printResp PrintResponse
-	if err := json.Unmarshal(body, &printResp); err != nil {
+	var printResult PrintResponse
+	if err := json.Unmarshal(body, &printResult); err != nil {
 		return fmt.Errorf("解析响应失败: %w", err, string(body))
 	}
 
-	if printResp.Flag != 1 {
-		return fmt.Errorf("打印失败: %s", printResp.Message)
+	if printResult.Flag != 1 && printResult.Code != 1 {
+		return fmt.Errorf("打印失败: flag=%d, code=%d, message=%s", printResult.Flag, printResult.Code, printResult.Message)
 	}
 
 	return nil
