@@ -7,7 +7,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var deviceIndex int
+var (
+	deviceIndex int
+	qrCode      bool
+	imgPrint    bool
+)
 
 var printCmd = &cobra.Command{
 	Use:   "print [内容]",
@@ -32,7 +36,19 @@ var printCmd = &cobra.Command{
 			}
 		}
 
-		printContent := fmt.Sprintf("<p><em><strong>%s</strong></em></p>", content)
+		printContent := content
+
+		if qrCode {
+			qrURL, err := internal.CreateQRCode(cookies.Cookies, content)
+			if err != nil {
+				return fmt.Errorf("生成二维码失败: %w", err)
+			}
+			printContent = fmt.Sprintf("<image src=%s />", qrURL)
+		}
+
+		if imgPrint {
+			printContent = fmt.Sprintf("<image src=%s />", content)
+		}
 
 		err = internal.PrintContent(cookies.Cookies, printContent, deviceIndex)
 		if err != nil {
@@ -46,4 +62,6 @@ var printCmd = &cobra.Command{
 
 func init() {
 	printCmd.Flags().IntVarP(&deviceIndex, "index", "i", 0, "设备索引号")
+	printCmd.Flags().BoolVarP(&qrCode, "qr", "q", false, "将内容转换为二维码打印")
+	printCmd.Flags().BoolVarP(&imgPrint, "img", "", false, "使用图片URL打印")
 }

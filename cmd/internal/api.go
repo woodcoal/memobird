@@ -28,13 +28,26 @@ var (
 
 func init() {
 	httpClient = &http.Client{
-		Timeout: 30 * time.Second,
+		Timeout: 60 * time.Second,
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{
 				InsecureSkipVerify: true,
 			},
 		},
 	}
+}
+
+// checkCode 检查响应码是否为成功
+func checkCode(code any) bool {
+	switch v := code.(type) {
+	case int:
+		return v == 1
+	case string:
+		return v == "1"
+	case float64:
+		return v == 1
+	}
+	return false
 }
 
 // LoginRequest 登录请求结构
@@ -47,7 +60,7 @@ type LoginRequest struct {
 // LoginResponse 登录响应结构
 type LoginResponse struct {
 	Flag     int    `json:"flag"`
-	Code     string `json:"code"`
+	Code     any   `json:"code"`
 	Message  string `json:"message"`
 	Obj      LoginInfo `json:"obj"`
 	Parameter string `json:"parameter"`
@@ -72,14 +85,14 @@ type PrintRequest struct {
 // PrintResponse 打印响应结构
 type PrintResponse struct {
 	Flag    int    `json:"flag"`
-	Code    int    `json:"code"`
+	Code    any   `json:"code"`
 	Message string `json:"message"`
 }
 
 // UserInfoResponse 用户信息响应
 type UserInfoResponse struct {
 	Flag    int         `json:"flag"`
-	Code    string      `json:"code"`
+	Code    any        `json:"code"`
 	Message string      `json:"message"`
 	Obj     interface{} `json:"obj"`
 }
@@ -132,8 +145,8 @@ func DoLogin(userCode, userPwd string) (*CachedCookies, error) {
 	}
 
 	// 支持 flag 和 code 两种响应格式
-	if loginResp.Flag != 1 && loginResp.Code != "1" {
-		return nil, fmt.Errorf("登录失败: flag=%d, code=%s, message=%s", loginResp.Flag, loginResp.Code, loginResp.Message)
+	if !checkCode(loginResp.Code) {
+		return nil, fmt.Errorf("登录失败: code=%v, message=%s", loginResp.Code, loginResp.Message)
 	}
 
 	// 解析返回的 parameter (它是 URL 编码后 Base64 编码的 JSON)
@@ -235,11 +248,57 @@ func GetUserInfo(cookies string) (string, error) {
 		return "", fmt.Errorf("解析响应失败: %w", err, string(body))
 	}
 
-	if userInfoResp.Flag != 1 && userInfoResp.Code != "1" {
-		return "", fmt.Errorf("获取用户信息失败: flag=%d, code=%s, message=%s", userInfoResp.Flag, userInfoResp.Code, userInfoResp.Message)
+	if !checkCode(userInfoResp.Code) {
+		return "", fmt.Errorf("获取用户信息失败: code=%v, message=%s", userInfoResp.Code, userInfoResp.Message)
 	}
 
 	return string(body), nil
+}
+
+// QRCodeResponse 二维码生成响应
+type QRCodeResponse struct {
+	Flag    int    `json:"flag"`
+	Code    any   `json:"code"`
+	Message string `json:"message"`
+	ImgURL  string `json:"imgUrl"`
+}
+
+// CreateQRCode 生成二维码图片URL
+func CreateQRCode(cookies, content string) (string, error) {
+	apiURL := fmt.Sprintf("%s?DataType=CreateQRCode&qrContent=%s&t=%d",
+		DBInterfaceURL, url.QueryEscape(content), time.Now().UnixMilli())
+
+	req, err := http.NewRequest("GET", apiURL, nil)
+	if err != nil {
+		return "", fmt.Errorf("创建请求失败: %w", err)
+	}
+
+	req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+	req.Header.Set("Referer", MailListPageURL)
+	req.Header.Set("Cookie", cookies)
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("请求失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("读取响应失败: %w", err)
+	}
+
+	var qrResp QRCodeResponse
+	if err := json.Unmarshal(body, &qrResp); err != nil {
+		return "", fmt.Errorf("解析响应失败: %w", err, string(body))
+	}
+
+	if !checkCode(qrResp.Code) {
+		return "", fmt.Errorf("生成二维码失败: code=%v, message=%s", qrResp.Code, qrResp.Message)
+	}
+
+	return qrResp.ImgURL, nil
 }
 
 // PrintContent 打印内容
@@ -294,7 +353,24 @@ func PrintContent(cookies, printContent string, deviceIndex int) error {
 	req.Header.Set("Referer", MailListPageURL)
 	req.Header.Set("Cookie", cookies)
 
-	resp2, err := httpClient.Do(req)
+	// 第一次提交（咕咕机接口 bug，需要提交两次才生效）
+	_, err = httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("打印请求失败: %w", err)
+	}
+
+	// 第二次提交
+	req2, err := http.NewRequest("POST", DBInterfaceURL, strings.NewReader(data.Encode()))
+	if err != nil {
+		return fmt.Errorf("创建请求失败: %w", err)
+	}
+	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+	req2.Header.Set("X-Requested-With", "XMLHttpRequest")
+	req2.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+	req2.Header.Set("Referer", MailListPageURL)
+	req2.Header.Set("Cookie", cookies)
+
+	resp2, err := httpClient.Do(req2)
 	if err != nil {
 		return fmt.Errorf("打印请求失败: %w", err)
 	}
@@ -310,8 +386,8 @@ func PrintContent(cookies, printContent string, deviceIndex int) error {
 		return fmt.Errorf("解析响应失败: %w", err, string(body))
 	}
 
-	if printResult.Flag != 1 && printResult.Code != 1 {
-		return fmt.Errorf("打印失败: flag=%d, code=%d, message=%s", printResult.Flag, printResult.Code, printResult.Message)
+	if !checkCode(printResult.Code) {
+		return fmt.Errorf("打印失败: code=%v, message=%s", printResult.Code, printResult.Message)
 	}
 
 	return nil
