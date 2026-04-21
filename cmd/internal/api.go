@@ -18,7 +18,7 @@ const (
 	DBInterfaceURL    = BaseURL + "/cn/ashx/DBInterface.ashx"
 	LoginPageURL      = BaseURL + "/cn/w/login.aspx"
 	MailListPageURL   = BaseURL + "/cn/w/mailList.html"
-	CookiesFileName   = "cookies.json"
+	CookiesFileName   = "config.json"
 	DeviceListFileName = "devices.json"
 )
 
@@ -104,14 +104,29 @@ type Device struct {
 	DeviceStatus int    `json:"deviceStatus"`
 }
 
-// CachedCookies 缓存的 cookies
-type CachedCookies struct {
-	Cookies    string    `json:"cookies"`
-	ExpireAt  int64     `json:"expireAt"`
+// Config 缓存的配置
+type Config struct {
+	Cookies    string       `json:"cookies"`
+	ExpireAt  int64        `json:"expireAt"`
+	UserInfo  *CachedUserInfo `json:"userInfo"`
+}
+
+// CachedUserInfo 缓存的用户和设备信息
+type CachedUserInfo struct {
+	UserId     string `json:"userId"`
+	UserName   string `json:"userName"`
+	UserCode   string `json:"userCode"`
+	SmartCores []DeviceInfo `json:"smartCores"`
+}
+
+// DeviceInfo 设备信息
+type DeviceInfo struct {
+	SmartGuid string `json:"smartGuid"`
+	SmartName string `json:"smartName"`
 }
 
 // DoLogin 执行登录
-func DoLogin(userCode, userPwd string) (*CachedCookies, error) {
+func DoLogin(userCode, userPwd string) (*Config, error) {
 	data := url.Values{}
 	data.Set("DataType", "webLogin")
 	data.Set("userCode", userCode)
@@ -176,17 +191,50 @@ func DoLogin(userCode, userPwd string) (*CachedCookies, error) {
 	cookies := fmt.Sprintf(`login_usercode=%s; logininfo=%s; HMACCOUNT=%s; Hm_lvt_59aad787213b16e527096091d46a954f=%d; Hm_lpvt_59aad787213b16e527096091d46a954f=%d; Hm_lvt_a9a6bf87ab35a417ba42136c7dd8c109=%d; Hm_lpvt_a9a6bf87ab35a417ba42136c7dd8c109=%d`,
 		userCode, loginInfoJSON, hmac, now, now, now, now)
 
+	// 获取用户信息
+	userInfo, err := GetUserInfo(cookies)
+	if err != nil {
+		return nil, fmt.Errorf("获取用户信息失败: %w", err)
+	}
+
+	// 解析用户信息
+	var userInfoMap map[string]interface{}
+	if err := json.Unmarshal([]byte(userInfo), &userInfoMap); err != nil {
+		return nil, fmt.Errorf("解析用户信息失败: %w", err)
+	}
+
+	userId, _ := userInfoMap["userId"].(string)
+	userName, _ := userInfoMap["userName"].(string)
+
+	smartCores := make([]DeviceInfo, 0)
+	if sc, ok := userInfoMap["smartCores"].([]interface{}); ok {
+		for _, s := range sc {
+			if device, ok := s.(map[string]interface{}); ok {
+				smartCores = append(smartCores, DeviceInfo{
+					SmartGuid: device["smartGuid"].(string),
+					SmartName: device["smartName"].(string),
+				})
+			}
+		}
+	}
+
 	// 缓存到文件
-	cached := &CachedCookies{
+	config := &Config{
 		Cookies: cookies,
 		ExpireAt: time.Now().Add(7 * 24 * time.Hour).Unix(),
+		UserInfo: &CachedUserInfo{
+			UserId:     userId,
+			UserName:   userName,
+			UserCode:   userCode,
+			SmartCores: smartCores,
+		},
 	}
 
-	if err := saveCookies(cached); err != nil {
-		return nil, fmt.Errorf("保存 cookies 失败: %w", err)
+	if err := saveConfig(config); err != nil {
+		return nil, fmt.Errorf("保存配置失败: %w", err)
 	}
 
-	return cached, nil
+	return config, nil
 }
 
 // extractCookiesFromResponse 从响应中提取需要的 cookies
@@ -264,7 +312,13 @@ type QRCodeResponse struct {
 }
 
 // CreateQRCode 生成二维码图片URL
-func CreateQRCode(cookies, content string) (string, error) {
+func CreateQRCode(userCode, content string) (string, error) {
+	config, err := LoadConfig()
+	if err != nil {
+		return "", fmt.Errorf("请先登录: %w", err)
+	}
+	cookies := config.Cookies
+	_ = userCode
 	apiURL := fmt.Sprintf("%s?DataType=CreateQRCode&qrContent=%s&t=%d",
 		DBInterfaceURL, url.QueryEscape(content), time.Now().UnixMilli())
 
@@ -301,32 +355,13 @@ func CreateQRCode(cookies, content string) (string, error) {
 	return qrResp.ImgURL, nil
 }
 
-// PrintContent 打印内容
-func PrintContent(cookies, printContent string, deviceIndex int) error {
-	userInfo, err := GetUserInfo(cookies)
+// PrintContent 打印内容（使用缓存的信息）
+func PrintContent(userId, userName, smartGuid, printContent string) error {
+	config, err := LoadConfig()
 	if err != nil {
-		return fmt.Errorf("获取用户信息失败: %w", err)
+		return fmt.Errorf("请先登录: %w", err)
 	}
-
-	var resp map[string]interface{}
-	if err := json.Unmarshal([]byte(userInfo), &resp); err != nil {
-		return fmt.Errorf("解析用户信息失败: %w", err)
-	}
-
-	userId, _ := resp["userId"].(string)
-	userName, _ := resp["userName"].(string)
-
-	smartCores, ok := resp["smartCores"].([]interface{})
-	if !ok || len(smartCores) == 0 {
-		return fmt.Errorf("未找到设备列表")
-	}
-
-	if deviceIndex < 0 || deviceIndex >= len(smartCores) {
-		return fmt.Errorf("设备索引无效，请使用 memobird status 查看可用设备")
-	}
-
-	device := smartCores[deviceIndex].(map[string]interface{})
-	smartGuid, _ := device["smartGuid"].(string)
+	cookies := config.Cookies
 
 	toUserId := userId
 	guidList := smartGuid
@@ -393,8 +428,8 @@ func PrintContent(cookies, printContent string, deviceIndex int) error {
 	return nil
 }
 
-// loadCookies 从文件加载 cookies
-func LoadCookies() (*CachedCookies, error) {
+// LoadConfig 从文件加载配置
+func LoadConfig() (*Config, error) {
 	configDir := GetConfigDir()
 	filePath := configDir + "/" + CookiesFileName
 
@@ -403,28 +438,98 @@ func LoadCookies() (*CachedCookies, error) {
 		return nil, err
 	}
 
-	var cookies CachedCookies
-	if err := json.Unmarshal(data, &cookies); err != nil {
+	var config Config
+	if err := json.Unmarshal(data, &config); err != nil {
 		return nil, err
 	}
 
-	return &cookies, nil
+	return &config, nil
 }
 
-// saveCookies 保存 cookies 到文件
-func saveCookies(cookies *CachedCookies) error {
+// saveConfig 保存配置到文件
+func saveConfig(config *Config) error {
 	configDir := GetConfigDir()
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return err
 	}
 
 	filePath := configDir + "/" + CookiesFileName
-	data, err := json.Marshal(cookies)
+	data, err := json.Marshal(config)
 	if err != nil {
 		return err
 	}
 
 	return os.WriteFile(filePath, data, 0644)
+}
+
+// GetUserInfo 从缓存获取用户信息
+func GetCachedUserInfo() (*CachedUserInfo, error) {
+	config, err := LoadConfig()
+	if err != nil {
+		return nil, err
+	}
+	if config.UserInfo == nil {
+		return nil, fmt.Errorf("未登录或用户信息已失效")
+	}
+	return config.UserInfo, nil
+}
+
+// GetDeviceList 获取设备列表
+func GetDeviceList() ([]DeviceInfo, error) {
+	userInfo, err := GetCachedUserInfo()
+	if err != nil {
+		return nil, err
+	}
+	return userInfo.SmartCores, nil
+}
+
+// RefreshConfig 强制刷新配置（重新登录获取用户信息和设备列表）
+func RefreshConfig() error {
+	config, err := LoadConfig()
+	if err != nil {
+		return fmt.Errorf("请先登录: %w", err)
+	}
+
+	userCode := config.UserInfo.UserCode
+	if userCode == "" {
+		return fmt.Errorf("用户信息失效，请重新登录")
+	}
+
+	// 解析 logininfo 获取账号信息
+	cookies := config.Cookies
+	userInfo, err := GetUserInfo(cookies)
+	if err != nil {
+		return fmt.Errorf("刷新用户信息失败: %w", err)
+	}
+
+	var userInfoMap map[string]interface{}
+	if err := json.Unmarshal([]byte(userInfo), &userInfoMap); err != nil {
+		return fmt.Errorf("解析用户信息失败: %w", err)
+	}
+
+	userId, _ := userInfoMap["userId"].(string)
+	userName, _ := userInfoMap["userName"].(string)
+
+	smartCores := make([]DeviceInfo, 0)
+	if sc, ok := userInfoMap["smartCores"].([]interface{}); ok {
+		for _, s := range sc {
+			if device, ok := s.(map[string]interface{}); ok {
+				smartCores = append(smartCores, DeviceInfo{
+					SmartGuid: device["smartGuid"].(string),
+					SmartName: device["smartName"].(string),
+				})
+			}
+		}
+	}
+
+	config.UserInfo = &CachedUserInfo{
+		UserId:     userId,
+		UserName:   userName,
+		UserCode:   userCode,
+		SmartCores: smartCores,
+	}
+
+	return saveConfig(config)
 }
 
 // GetConfigDir 获取配置目录路径

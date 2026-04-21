@@ -9,8 +9,9 @@ import (
 
 var (
 	deviceIndex int
-	qrCode      bool
-	imgPrint    bool
+	qrCode    bool
+	imgPrint  bool
+	force    bool
 )
 
 var printCmd = &cobra.Command{
@@ -19,13 +20,26 @@ var printCmd = &cobra.Command{
 	Long:  `将文本内容发送到咕咕机打印`,
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cookies, err := internal.LoadCookies()
+		// 强制刷新配置
+		if force {
+			if err := internal.RefreshConfig(); err != nil {
+				return fmt.Errorf("刷新配置失败: %w", err)
+			}
+			fmt.Println("配置已刷新")
+		}
+
+		userInfo, err := internal.GetCachedUserInfo()
 		if err != nil {
 			return fmt.Errorf("未登录,请先运行 memobird login 登录")
 		}
 
-		if !internal.IsCookiesValid(cookies.Cookies) {
-			return fmt.Errorf("登录已失效,请重新运行 memobird login 登录")
+		devices := userInfo.SmartCores
+		if len(devices) == 0 {
+			return fmt.Errorf("未绑定任何设备")
+		}
+
+		if deviceIndex < 0 || deviceIndex >= len(devices) {
+			return fmt.Errorf("设备索引无效，请使用 memobird status 查看可用设备")
 		}
 
 		content := args[0]
@@ -39,7 +53,7 @@ var printCmd = &cobra.Command{
 		printContent := content
 
 		if qrCode {
-			qrURL, err := internal.CreateQRCode(cookies.Cookies, content)
+			qrURL, err := internal.CreateQRCode(userInfo.UserCode, content)
 			if err != nil {
 				return fmt.Errorf("生成二维码失败: %w", err)
 			}
@@ -50,7 +64,7 @@ var printCmd = &cobra.Command{
 			printContent = fmt.Sprintf("<image src=%s />", content)
 		}
 
-		err = internal.PrintContent(cookies.Cookies, printContent, deviceIndex)
+		err = internal.PrintContent(userInfo.UserId, userInfo.UserName, devices[deviceIndex].SmartGuid, printContent)
 		if err != nil {
 			return fmt.Errorf("打印失败: %w", err)
 		}
@@ -64,4 +78,5 @@ func init() {
 	printCmd.Flags().IntVarP(&deviceIndex, "index", "i", 0, "设备索引号")
 	printCmd.Flags().BoolVarP(&qrCode, "qr", "q", false, "将内容转换为二维码打印")
 	printCmd.Flags().BoolVarP(&imgPrint, "img", "", false, "使用图片URL打印")
+	printCmd.Flags().BoolVarP(&force, "force", "f", false, "强制刷新用户信息和设备列表")
 }
