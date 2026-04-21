@@ -7,13 +7,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
+var deviceIndex int
+
 var printCmd = &cobra.Command{
 	Use:   "print [内容]",
 	Short: "打印文本到咕咕机",
-	Long:  `将文本内容发送到咕咕机打印，支持 HTML 格式`,
+	Long:  `将文本内容发送到咕咕机打印`,
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		// 检查是否已登录
 		cookies, err := internal.LoadCookies()
 		if err != nil {
 			return fmt.Errorf("未登录,请先运行 memobird login 登录")
@@ -23,23 +24,17 @@ var printCmd = &cobra.Command{
 			return fmt.Errorf("登录已失效,请重新运行 memobird login 登录")
 		}
 
-		// 获取打印内容
 		content := args[0]
-
-		// 检查是否有额外的参数
 		if len(args) > 1 {
-			// 支持多参数组合
 			content = args[0]
 			for i := 1; i < len(args); i++ {
 				content += " " + args[i]
 			}
 		}
 
-		// 包装为 HTML 格式
 		printContent := fmt.Sprintf("<p><em><strong>%s</strong></em></p>", content)
 
-		// 执行打印
-		err = internal.PrintContent(cookies.Cookies, printContent)
+		err = internal.PrintContent(cookies.Cookies, printContent, deviceIndex)
 		if err != nil {
 			return fmt.Errorf("打印失败: %w", err)
 		}
@@ -47,4 +42,8 @@ var printCmd = &cobra.Command{
 		fmt.Println("打印任务已提交！")
 		return nil
 	},
+}
+
+func init() {
+	printCmd.Flags().IntVarP(&deviceIndex, "index", "i", 0, "设备索引号")
 }

@@ -32,24 +32,19 @@ var statusCmd = &cobra.Command{
 			return fmt.Errorf("解析用户信息失败: %w", err)
 		}
 
-		fmt.Println("=== 用户状态 ===")
 		if userName, ok := resp["userName"].(string); ok {
-			fmt.Printf("用户名: %s\n", userName)
-		}
-		if userGgNumber, ok := resp["userGgNumber"].(string); ok {
-			fmt.Printf("咕咕号: %s\n", userGgNumber)
+			fmt.Printf("用户: %s\n", userName)
 		}
 
 		if smartCores, ok := resp["smartCores"].([]interface{}); ok && len(smartCores) > 0 {
-			fmt.Println("\n=== 设备列表 ===")
+			fmt.Println("设备列表:")
 			for i, s := range smartCores {
 				if device, ok := s.(map[string]interface{}); ok {
-					fmt.Printf("%d. 设备名称: %s\n", i+1, device["smartName"])
-					fmt.Printf("   GUID: %s\n", device["smartGuid"])
+					if name, ok := device["smartName"].(string); ok {
+						fmt.Printf("[%d] %s\n", i, name)
+					}
 				}
 			}
-		} else {
-			fmt.Println("\n未绑定任何设备")
 		}
 
 		return nil

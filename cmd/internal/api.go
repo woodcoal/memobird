@@ -242,8 +242,8 @@ func GetUserInfo(cookies string) (string, error) {
 	return string(body), nil
 }
 
-// PrintContent 打印内容（支持 HTML）
-func PrintContent(cookies, printContent string) error {
+// PrintContent 打印内容
+func PrintContent(cookies, printContent string, deviceIndex int) error {
 	userInfo, err := GetUserInfo(cookies)
 	if err != nil {
 		return fmt.Errorf("获取用户信息失败: %w", err)
@@ -262,7 +262,11 @@ func PrintContent(cookies, printContent string) error {
 		return fmt.Errorf("未找到设备列表")
 	}
 
-	device := smartCores[0].(map[string]interface{})
+	if deviceIndex < 0 || deviceIndex >= len(smartCores) {
+		return fmt.Errorf("设备索引无效，请使用 memobird status 查看可用设备")
+	}
+
+	device := smartCores[deviceIndex].(map[string]interface{})
 	smartGuid, _ := device["smartGuid"].(string)
 
 	toUserId := userId
@@ -290,25 +294,7 @@ func PrintContent(cookies, printContent string) error {
 	req.Header.Set("Referer", MailListPageURL)
 	req.Header.Set("Cookie", cookies)
 
-	// 第一次打印
-	printResp1, err := httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("打印请求失败: %w", err)
-	}
-	printResp1.Body.Close()
-
-	// 第二次打印（咕咕机接口 bug，需要重新创建请求）
-	req2, err := http.NewRequest("POST", DBInterfaceURL, strings.NewReader(data.Encode()))
-	if err != nil {
-		return fmt.Errorf("创建请求失败: %w", err)
-	}
-	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-	req2.Header.Set("X-Requested-With", "XMLHttpRequest")
-	req2.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
-	req2.Header.Set("Referer", MailListPageURL)
-	req2.Header.Set("Cookie", cookies)
-
-	resp2, err := httpClient.Do(req2)
+	resp2, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("打印请求失败: %w", err)
 	}
