@@ -23,7 +23,7 @@ const (
 
 var (
 	httpClient     *http.Client
-	doubleInterval = 1 * time.Minute // 超过此时间间隔则双次打印
+	doubleInterval = 2 * time.Minute // 超过此时间间隔则双次打印
 )
 
 func init() {
@@ -351,13 +351,8 @@ func CreateQRCode(userCode, content string) (string, error) {
 	return qrResp.ImgURL, nil
 }
 
-// doPrint 执行打印请求（始终双次提交）
-func doPrint(cookies string, data url.Values) error {
-	return doPrintWithDouble(cookies, data, true)
-}
-
-// doPrintWithDouble 执行打印请求，needDouble 为 true 时提交两次，否则提交一次
-func doPrintWithDouble(cookies string, data url.Values, needDouble bool) error {
+// sendPrintRequest 发送打印请求，needDouble 为 true 时提交两次（第一次空内容），否则提交一次
+func sendPrintRequest(cookies string, data url.Values, needDouble bool) error {
 	headers := []string{
 		"Content-Type: application/x-www-form-urlencoded; charset=UTF-8",
 		"X-Requested-With: XMLHttpRequest",
@@ -372,6 +367,11 @@ func doPrintWithDouble(cookies string, data url.Values, needDouble bool) error {
 	}
 
 	for i := 0; i < count; i++ {
+		// 双次时第二次请求前等待 1 秒
+		if needDouble && i == 1 {
+			time.Sleep(500 * time.Millisecond)
+		}
+
 		req, err := http.NewRequest("POST", DBInterfaceURL, strings.NewReader(data.Encode()))
 		if err != nil {
 			return fmt.Errorf("创建请求失败: %w", err)
@@ -401,60 +401,58 @@ func doPrintWithDouble(cookies string, data url.Values, needDouble bool) error {
 	return nil
 }
 
-// ShouldDoublePrint 判断是否需要双次打印（间隔超过阈值则返回 true）
-func ShouldDoublePrint() bool {
-	config, err := LoadConfig()
-	if err != nil {
-		return true // 无法加载配置，默认双次
-	}
-	if config.LastPrintAt == 0 {
-		return true // 从未打印过，需要双次
-	}
-	lastPrintTime := time.Unix(config.LastPrintAt, 0)
-	return time.Since(lastPrintTime) > doubleInterval
-}
-
-// PrintText 打印文本（使用缓存的 cookies，根据间隔决定单次/双次）
+// PrintText 打印文本（使用缓存的 cookies，智能判断单次/双次）
 func PrintText(userId, userName, smartGuid, printContent string) error {
 	config, err := LoadConfig()
 	if err != nil {
 		return fmt.Errorf("请先登录: %w", err)
 	}
-	cookies := config.Cookies
+	return doPrint(config.Cookies, userId, userName, smartGuid, printContent, config)
+}
 
-	needDouble := ShouldDoublePrint()
+// PrintTextDirect 直接打印（传入 cookies，智能判断单次/双次）
+func PrintTextDirect(cookies, userId, userName, smartGuid, printContent string) error {
+	// 尝试加载配置获取上次打印时间
+	config, _ := LoadConfig()
+	if config == nil {
+		config = &Config{}
+	}
+	config.Cookies = cookies
+	return doPrint(cookies, userId, userName, smartGuid, printContent, config)
+}
 
-	// 更新打印时间并保存
+// doPrint 执行打印（统一入口）
+func doPrint(cookies, userId, userName, smartGuid, printContent string, config *Config) error {
+	// 判断是否需要双次打印
+	needDouble := true
+	if config.LastPrintAt > 0 {
+		lastPrintTime := time.Unix(config.LastPrintAt, 0)
+		needDouble = time.Since(lastPrintTime) > doubleInterval
+	}
+	if needDouble {
+		fmt.Println("检测到长时间未打印，将提交两次以确保生效...")
+		fmt.Println(config.LastPrintAt)
+		fmt.Println(time.Now())
+	}
+
+	// 更新打印时间
 	config.LastPrintAt = time.Now().Unix()
+	config.Cookies = cookies
 	if err := saveConfig(config); err != nil {
 		return fmt.Errorf("保存配置失败: %w", err)
 	}
 
-	return PrintTextWithDouble(cookies, userId, userName, smartGuid, printContent, needDouble)
-}
-
-// PrintTextWithDouble 打印文本（显式指定是否双次）
-func PrintTextWithDouble(cookies, userId, userName, smartGuid, printContent string, needDouble bool) error {
-	toUserId := userId
-	guidList := smartGuid
-	fromUserName := userName
-	toUserName := "我"
-
+	// 构造请求参数
 	data := url.Values{}
 	data.Set("DataType", "PrintPaper")
-	data.Set("fromUserName", url.QueryEscape(fromUserName))
-	data.Set("toUserId", toUserId)
-	data.Set("toUserName", url.QueryEscape(toUserName))
-	data.Set("guidList", guidList)
+	data.Set("fromUserName", url.QueryEscape(userName))
+	data.Set("toUserId", userId)
+	data.Set("toUserName", url.QueryEscape("我"))
+	data.Set("guidList", smartGuid)
 	data.Set("printContent", printContent)
 	data.Set("t", fmt.Sprintf("%d", time.Now().UnixMilli()))
 
-	return doPrintWithDouble(cookies, data, needDouble)
-}
-
-// PrintTextDirect 直接打印文本（传入 cookies，不使用缓存，始终双次）
-func PrintTextDirect(cookies, userId, userName, smartGuid, printContent string) error {
-	return PrintTextWithDouble(cookies, userId, userName, smartGuid, printContent, true)
+	return sendPrintRequest(cookies, data, needDouble)
 }
 
 // LoadConfig 从文件加载配置

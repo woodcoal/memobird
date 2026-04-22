@@ -27,7 +27,7 @@ var printCmd = &cobra.Command{
 		var userInfo *internal.CachedUserInfo
 		var err error
 
-		// 模式一：使用 -u -p 参数直接重新登录打印
+		// 模式一：使用 -u -p 参数直接重新登录
 		if printUser != "" && printPwd != "" {
 			config, err = internal.DoLogin(printUser, printPwd)
 			if err != nil {
@@ -74,17 +74,12 @@ var printCmd = &cobra.Command{
 			printContent = fmt.Sprintf("<center><img src='%s' /></center>", content)
 		}
 
-		// 执行打印
+		// 执行打印（统一使用智能判断逻辑）
 		if config != nil {
-			// 模式一：直接登录模式，始终提交两次
+			// 直接登录模式：使用新 cookies
 			err = internal.PrintTextDirect(config.Cookies, userInfo.UserId, userInfo.UserName, devices[deviceIndex].SmartGuid, printContent)
-			fmt.Println("打印任务已提交！（直接登录模式，已提交两次）")
 		} else {
-			// 模式二：缓存模式，智能判断单次/双次
-			needDouble := internal.ShouldDoublePrint()
-			if needDouble {
-				fmt.Println("检测到长时间未打印，将提交两次以确保生效...")
-			}
+			// 缓存模式
 			err = internal.PrintText(userInfo.UserId, userInfo.UserName, devices[deviceIndex].SmartGuid, printContent)
 		}
 
