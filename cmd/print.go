@@ -56,11 +56,11 @@ var printCmd = &cobra.Command{
 			if err != nil {
 				return fmt.Errorf("生成二维码失败: %w", err)
 			}
-			printContent = fmt.Sprintf("<img src='%s' />", qrURL)
+			printContent = fmt.Sprintf("<center><img src='%s' width='320' height='320' /></center>", qrURL)
 		}
 
 		if imgPrint {
-			printContent = fmt.Sprintf("<img src='%s' />", content)
+			printContent = fmt.Sprintf("<center><img src='%s' /></center>", content)
 		}
 
 		err = internal.PrintText(userInfo.UserId, userInfo.UserName, devices[deviceIndex].SmartGuid, printContent)

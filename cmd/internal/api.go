@@ -309,7 +309,7 @@ type QRCodeResponse struct {
 	Flag    int    `json:"flag"`
 	Code    any   `json:"code"`
 	Message string `json:"message"`
-	ImgURL  string `json:"imgUrl"`
+	ImgURL  string `json:"qrImgUrl"`
 }
 
 // CreateQRCode 生成二维码图片URL
@@ -366,6 +366,9 @@ func doPrint(cookies string, data url.Values) error {
 	req1.Header.Set("Referer", MailListPageURL)
 	req1.Header.Set("Cookie", cookies)
 	httpClient.Do(req1)
+
+	// 间隔 500ms
+	time.Sleep(500 * time.Millisecond)
 
 	// 第二次提交
 	req2, _ := http.NewRequest("POST", DBInterfaceURL, strings.NewReader(data.Encode()))
