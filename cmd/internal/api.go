@@ -22,8 +22,7 @@ const (
 )
 
 var (
-	httpClient     *http.Client
-	doubleInterval = 2 * time.Minute // 超过此时间间隔则双次打印
+	httpClient *http.Client
 )
 
 func init() {
@@ -107,10 +106,19 @@ type Device struct {
 
 // Config 缓存的配置
 type Config struct {
-	Cookies       string            `json:"cookies"`
-	ExpireAt     int64            `json:"expireAt"`
-	UserInfo     *CachedUserInfo   `json:"userInfo"`
-	LastPrintAt  int64            `json:"lastPrintAt"` // 上次打印时间戳（Unix）
+	Cookies        string          `json:"cookies"`
+	ExpireAt      int64          `json:"expireAt"`
+	UserInfo      *CachedUserInfo `json:"userInfo"`
+	LastPrintAt   int64          `json:"lastPrintAt"`    // 上次打印时间戳（Unix）
+	DoubleInterval int64          `json:"doubleInterval"`  // 双次打印间隔（秒），默认120秒
+}
+
+// GetDoubleInterval 获取双次打印间隔，默认120秒
+func (c *Config) GetDoubleInterval() time.Duration {
+	if c.DoubleInterval <= 0 {
+		return 120 * time.Second
+	}
+	return time.Duration(c.DoubleInterval) * time.Second
 }
 
 // CachedUserInfo 缓存的用户和设备信息
@@ -217,10 +225,20 @@ func DoLogin(userCode, userPwd string) (*Config, error) {
 		}
 	}
 
-	// 缓存到文件
+	// 保留已有的 LastPrintAt 和 DoubleInterval
+	var lastPrintAt int64
+	var doubleInterval int64
+	existingConfig, _ := LoadConfig()
+	if existingConfig != nil {
+		lastPrintAt = existingConfig.LastPrintAt
+		doubleInterval = existingConfig.DoubleInterval
+	}
+
 	config := &Config{
 		Cookies: cookies,
 		ExpireAt: time.Now().Add(7 * 24 * time.Hour).Unix(),
+		LastPrintAt: lastPrintAt,
+		DoubleInterval: doubleInterval,
 		UserInfo: &CachedUserInfo{
 			UserId:     userId,
 			UserName:   userName,
@@ -229,7 +247,7 @@ func DoLogin(userCode, userPwd string) (*Config, error) {
 		},
 	}
 
-	if err := saveConfig(config); err != nil {
+	if err := SaveConfig(config); err != nil {
 		return nil, fmt.Errorf("保存配置失败: %w", err)
 	}
 
@@ -424,6 +442,7 @@ func PrintTextDirect(cookies, userId, userName, smartGuid, printContent string) 
 // doPrint 执行打印（统一入口）
 func doPrint(cookies, userId, userName, smartGuid, printContent string, config *Config) error {
 	// 判断是否需要双次打印
+	doubleInterval := config.GetDoubleInterval()
 	needDouble := true
 	if config.LastPrintAt > 0 {
 		lastPrintTime := time.Unix(config.LastPrintAt, 0)
@@ -431,14 +450,12 @@ func doPrint(cookies, userId, userName, smartGuid, printContent string, config *
 	}
 	if needDouble {
 		fmt.Println("检测到长时间未打印，将提交两次以确保生效...")
-		fmt.Println(config.LastPrintAt)
-		fmt.Println(time.Now())
 	}
 
 	// 更新打印时间
 	config.LastPrintAt = time.Now().Unix()
 	config.Cookies = cookies
-	if err := saveConfig(config); err != nil {
+	if err := SaveConfig(config); err != nil {
 		return fmt.Errorf("保存配置失败: %w", err)
 	}
 
@@ -473,8 +490,8 @@ func LoadConfig() (*Config, error) {
 	return &config, nil
 }
 
-// saveConfig 保存配置到文件
-func saveConfig(config *Config) error {
+// SaveConfig 保存配置到文件
+func SaveConfig(config *Config) error {
 	configDir := GetConfigDir()
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return err
@@ -556,7 +573,7 @@ func RefreshConfig() error {
 		SmartCores: smartCores,
 	}
 
-	return saveConfig(config)
+	return SaveConfig(config)
 }
 
 // GetConfigDir 获取配置目录路径
