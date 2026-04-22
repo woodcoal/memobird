@@ -19,11 +19,11 @@ const (
 	LoginPageURL      = BaseURL + "/cn/w/login.aspx"
 	MailListPageURL   = BaseURL + "/cn/w/mailList.html"
 	CookiesFileName   = "config.json"
-	DeviceListFileName = "devices.json"
 )
 
 var (
-	httpClient *http.Client
+	httpClient     *http.Client
+	doubleInterval = 1 * time.Minute // 超过此时间间隔则双次打印
 )
 
 func init() {
@@ -107,9 +107,10 @@ type Device struct {
 
 // Config 缓存的配置
 type Config struct {
-	Cookies    string       `json:"cookies"`
-	ExpireAt  int64        `json:"expireAt"`
-	UserInfo  *CachedUserInfo `json:"userInfo"`
+	Cookies       string            `json:"cookies"`
+	ExpireAt     int64            `json:"expireAt"`
+	UserInfo     *CachedUserInfo   `json:"userInfo"`
+	LastPrintAt  int64            `json:"lastPrintAt"` // 上次打印时间戳（Unix）
 }
 
 // CachedUserInfo 缓存的用户和设备信息
@@ -187,10 +188,7 @@ func DoLogin(userCode, userPwd string) (*Config, error) {
 
 	// 构建 logininfo JSON
 	loginInfoJSON := fmt.Sprintf(`{"parameter":"%s","sysDate":"%s"}`, innerParam, innerSysDate)
-	hmac := "89821C24963E7344"
-	now := time.Now().Unix()
-	cookies := fmt.Sprintf(`login_usercode=%s; logininfo=%s; HMACCOUNT=%s; Hm_lvt_59aad787213b16e527096091d46a954f=%d; Hm_lpvt_59aad787213b16e527096091d46a954f=%d; Hm_lvt_a9a6bf87ab35a417ba42136c7dd8c109=%d; Hm_lpvt_a9a6bf87ab35a417ba42136c7dd8c109=%d`,
-		userCode, loginInfoJSON, hmac, now, now, now, now)
+	cookies := fmt.Sprintf(`login_usercode=%s; logininfo=%s;`, userCode, loginInfoJSON )
 
 	// 获取用户信息
 	userInfo, err := GetUserInfo(cookies)
@@ -247,10 +245,7 @@ func extractCookiesFromResponse(resp *http.Response, parameter string) string {
 		parts := strings.Split(c, ";")
 		for _, part := range parts {
 			part = strings.TrimSpace(part)
-			if strings.HasPrefix(part, "Hm_lvt_") ||
-			   strings.HasPrefix(part, "Hm_lpvt_") ||
-			   strings.HasPrefix(part, "HMACCOUNT=") ||
-			   strings.HasPrefix(part, "login_usercode=") {
+			if strings.HasPrefix(part, "login_usercode=") {
 				cookieParts = append(cookieParts, part)
 			}
 		}
@@ -294,7 +289,7 @@ func GetUserInfo(cookies string) (string, error) {
 
 	var userInfoResp UserInfoResponse
 	if err := json.Unmarshal(body, &userInfoResp); err != nil {
-		return "", fmt.Errorf("解析响应失败: %w", err, string(body))
+		return "", fmt.Errorf("解析响应失败: %w", err)
 	}
 
 	if !checkCode(userInfoResp.Code) {
@@ -346,7 +341,7 @@ func CreateQRCode(userCode, content string) (string, error) {
 
 	var qrResp QRCodeResponse
 	if err := json.Unmarshal(body, &qrResp); err != nil {
-		return "", fmt.Errorf("解析响应失败: %w", err, string(body))
+		return "", fmt.Errorf("解析响应失败: %w", err)
 	}
 
 	if !checkCode(qrResp.Code) {
@@ -356,47 +351,70 @@ func CreateQRCode(userCode, content string) (string, error) {
 	return qrResp.ImgURL, nil
 }
 
-// doPrint 执行打印请求
+// doPrint 执行打印请求（始终双次提交）
 func doPrint(cookies string, data url.Values) error {
-	// 第一次提交
-	req1, _ := http.NewRequest("POST", DBInterfaceURL, strings.NewReader(data.Encode()))
-	req1.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-	req1.Header.Set("X-Requested-With", "XMLHttpRequest")
-	req1.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
-	req1.Header.Set("Referer", MailListPageURL)
-	req1.Header.Set("Cookie", cookies)
-	httpClient.Do(req1)
+	return doPrintWithDouble(cookies, data, true)
+}
 
-	// 间隔 500ms
-	time.Sleep(500 * time.Millisecond)
-
-	// 第二次提交
-	req2, _ := http.NewRequest("POST", DBInterfaceURL, strings.NewReader(data.Encode()))
-	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-	req2.Header.Set("X-Requested-With", "XMLHttpRequest")
-	req2.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
-	req2.Header.Set("Referer", MailListPageURL)
-	req2.Header.Set("Cookie", cookies)
-
-	resp2, err := httpClient.Do(req2)
-	if err != nil {
-		return fmt.Errorf("打印请求失败: %w", err)
+// doPrintWithDouble 执行打印请求，needDouble 为 true 时提交两次，否则提交一次
+func doPrintWithDouble(cookies string, data url.Values, needDouble bool) error {
+	headers := []string{
+		"Content-Type: application/x-www-form-urlencoded; charset=UTF-8",
+		"X-Requested-With: XMLHttpRequest",
+		"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+		"Referer: " + MailListPageURL,
+		"Cookie: " + cookies,
 	}
-	defer resp2.Body.Close()
 
-	body, _ := io.ReadAll(resp2.Body)
+	count := 1
+	if needDouble {
+		count = 2
+	}
 
-	var printResult PrintResponse
-	json.Unmarshal(body, &printResult)
+	for i := 0; i < count; i++ {
+		req, err := http.NewRequest("POST", DBInterfaceURL, strings.NewReader(data.Encode()))
+		if err != nil {
+			return fmt.Errorf("创建请求失败: %w", err)
+		}
 
-	if !checkCode(printResult.Code) {
-		return fmt.Errorf("打印失败: code=%v, message=%s", printResult.Code, printResult.Message)
+		for _, h := range headers {
+			parts := strings.SplitN(h, ": ", 2)
+			req.Header.Set(parts[0], parts[1])
+		}
+
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return fmt.Errorf("打印请求失败: %w", err)
+		}
+		defer resp.Body.Close()
+
+		body, _ := io.ReadAll(resp.Body)
+		var printResult PrintResponse
+		json.Unmarshal(body, &printResult)
+
+		// 最后一次请求失败才报错（双次时第一次失败不影响）
+		if !checkCode(printResult.Code) && i == count-1 {
+			return fmt.Errorf("打印失败: code=%v, message=%s", printResult.Code, printResult.Message)
+		}
 	}
 
 	return nil
 }
 
-// PrintText 打印文本（直接发送，使用缓存的 cookies）
+// ShouldDoublePrint 判断是否需要双次打印（间隔超过阈值则返回 true）
+func ShouldDoublePrint() bool {
+	config, err := LoadConfig()
+	if err != nil {
+		return true // 无法加载配置，默认双次
+	}
+	if config.LastPrintAt == 0 {
+		return true // 从未打印过，需要双次
+	}
+	lastPrintTime := time.Unix(config.LastPrintAt, 0)
+	return time.Since(lastPrintTime) > doubleInterval
+}
+
+// PrintText 打印文本（使用缓存的 cookies，根据间隔决定单次/双次）
 func PrintText(userId, userName, smartGuid, printContent string) error {
 	config, err := LoadConfig()
 	if err != nil {
@@ -404,6 +422,19 @@ func PrintText(userId, userName, smartGuid, printContent string) error {
 	}
 	cookies := config.Cookies
 
+	needDouble := ShouldDoublePrint()
+
+	// 更新打印时间并保存
+	config.LastPrintAt = time.Now().Unix()
+	if err := saveConfig(config); err != nil {
+		return fmt.Errorf("保存配置失败: %w", err)
+	}
+
+	return PrintTextWithDouble(cookies, userId, userName, smartGuid, printContent, needDouble)
+}
+
+// PrintTextWithDouble 打印文本（显式指定是否双次）
+func PrintTextWithDouble(cookies, userId, userName, smartGuid, printContent string, needDouble bool) error {
 	toUserId := userId
 	guidList := smartGuid
 	fromUserName := userName
@@ -418,7 +449,12 @@ func PrintText(userId, userName, smartGuid, printContent string) error {
 	data.Set("printContent", printContent)
 	data.Set("t", fmt.Sprintf("%d", time.Now().UnixMilli()))
 
-	return doPrint(cookies, data)
+	return doPrintWithDouble(cookies, data, needDouble)
+}
+
+// PrintTextDirect 直接打印文本（传入 cookies，不使用缓存，始终双次）
+func PrintTextDirect(cookies, userId, userName, smartGuid, printContent string) error {
+	return PrintTextWithDouble(cookies, userId, userName, smartGuid, printContent, true)
 }
 
 // LoadConfig 从文件加载配置
