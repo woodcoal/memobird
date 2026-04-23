@@ -11,6 +11,10 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/gomarkdown/markdown"
+	"github.com/gomarkdown/markdown/html"
+	"github.com/gomarkdown/markdown/parser"
 )
 
 const (
@@ -588,4 +592,17 @@ func GetConfigDir() string {
 // IsCookiesValid 检查 cookies 是否有效
 func IsCookiesValid(cookies string) bool {
 	return cookies != ""
+}
+
+// MarkdownToHTML 将 markdown 转换为 HTML
+func MarkdownToHTML(content string) string {
+	extensions := parser.CommonExtensions | parser.Autolink | parser.Tables | parser.FencedCode | parser.Strikethrough
+	p := parser.NewWithExtensions(extensions)
+	
+	opts := html.RendererOptions{
+		Flags: html.CommonFlags,
+	}
+	r := html.NewRenderer(opts)
+	result := markdown.ToHTML([]byte(content), p, r)
+	return string(result)
 }

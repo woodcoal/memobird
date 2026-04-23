@@ -10,11 +10,11 @@ import (
 
 var (
 	deviceIndex int
-	qrCode     bool
-	imgPrint   bool
-	force      bool
-	printUser  string
-	printPwd   string
+	qrCode    bool
+	imgPrint  bool
+	force    bool
+	printUser string
+	printPwd  string
 	noMarkdown bool
 )
 
@@ -29,7 +29,6 @@ var printCmd = &cobra.Command{
 		var userInfo *internal.CachedUserInfo
 		var err error
 
-		// 模式一：使用 -u -p 参数直接重新登录
 		if printUser != "" && printPwd != "" {
 			config, err = internal.DoLogin(printUser, printPwd)
 			if err != nil {
@@ -37,7 +36,6 @@ var printCmd = &cobra.Command{
 			}
 			userInfo = config.UserInfo
 		} else {
-			// 模式二：从缓存读取
 			if force {
 				if err := internal.RefreshConfig(); err != nil {
 					return fmt.Errorf("刷新配置失败: %w", err)
@@ -62,15 +60,13 @@ var printCmd = &cobra.Command{
 
 		printContent := content
 
-		// 判断是否需要 markdown 转 HTML
 		if !qrCode && !imgPrint && !noMarkdown && isMarkdownContent(content) {
-			html := convertMarkdownToHTML(content)
+			html := internal.MarkdownToHTML(content)
 			if html != "" {
 				printContent = html
 			}
 		}
 
-		// 处理二维码
 		if qrCode {
 			qrURL, err := internal.CreateQRCode(userInfo.UserCode, content)
 			if err != nil {
@@ -79,12 +75,10 @@ var printCmd = &cobra.Command{
 			printContent = fmt.Sprintf("<center><img src='%s' width='320' height='320' /></center>", qrURL)
 		}
 
-		// 处理图片
 		if imgPrint {
 			printContent = fmt.Sprintf("<center><img src='%s' /></center>", content)
 		}
 
-		// 执行打印
 		if config != nil {
 			err = internal.PrintTextDirect(config.Cookies, userInfo.UserId, userInfo.UserName, devices[deviceIndex].SmartGuid, printContent)
 		} else {
@@ -110,7 +104,6 @@ func init() {
 	printCmd.Flags().StringVarP(&printPwd, "password", "p", "", "密码，直接登录模式")
 }
 
-// joinArgs 将多个参数拼接为字符串
 func joinArgs(args []string) string {
 	if len(args) == 0 {
 		return ""
@@ -124,94 +117,11 @@ func joinArgs(args []string) string {
 
 // isMarkdownContent 判断内容是否包含 markdown 标记
 func isMarkdownContent(content string) bool {
-	indicators := []string{"#", "**", "__", "`", "```", "- ", "+ ", "1. ", "> ", "---", "==", "["}
+	indicators := []string{"#", "**", "__", "`", "```", "- ", "+ ", "1. ", "> ", "---", "==", "|", "||"}
 	for _, ind := range indicators {
 		if strings.Contains(content, ind) {
 			return true
 		}
 	}
 	return false
-}
-
-// convertMarkdownToHTML 简单的 markdown 转 HTML
-func convertMarkdownToHTML(content string) string {
-	lines := strings.Split(content, "\n")
-	var result strings.Builder
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-
-		// 标题
-		if strings.HasPrefix(trimmed, "### ") {
-			result.WriteString(fmt.Sprintf("<h3>%s</h3>", strings.TrimPrefix(trimmed, "### ")))
-			continue
-		} else if strings.HasPrefix(trimmed, "## ") {
-			result.WriteString(fmt.Sprintf("<h2>%s</h2>", strings.TrimPrefix(trimmed, "## ")))
-			continue
-		} else if strings.HasPrefix(trimmed, "# ") {
-			result.WriteString(fmt.Sprintf("<h1>%s</h1>", strings.TrimPrefix(trimmed, "# ")))
-			continue
-		}
-
-		// 分割线
-		if strings.HasPrefix(trimmed, "---") || strings.HasPrefix(trimmed, "===") {
-			result.WriteString("<hr/>")
-			continue
-		}
-
-		// 引用
-		if strings.HasPrefix(trimmed, "> ") {
-			result.WriteString(fmt.Sprintf("<blockquote>%s</blockquote>", strings.TrimPrefix(trimmed, "> ")))
-			continue
-		}
-
-		// 列表
-		if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "+ ") {
-			result.WriteString(fmt.Sprintf("<li>%s</li>", strings.TrimPrefix(trimmed, "- ")))
-			continue
-		}
-
-		// 有序列表
-		if len(trimmed) > 2 && trimmed[1] == '.' {
-			result.WriteString(fmt.Sprintf("<li>%s</li>", trimmed[2:]))
-			continue
-		}
-
-		// 代码块
-		if strings.HasPrefix(trimmed, "```") {
-			continue
-		}
-
-		// 行内代码
-		line = strings.ReplaceAll(line, "`", "")
-		// 粗体 **text** 或 __text__
-		line = strings.ReplaceAll(line, "**", "<strong>")
-		line = strings.ReplaceAll(line, "__", "<strong>")
-		line = strings.ReplaceAll(line, "<strong><strong>", "<strong>")
-		line = strings.ReplaceAll(line, "</strong>", "</strong>")
-		// 斜体 *text* 或 _text_
-		line = strings.ReplaceAll(line, "*", "<em>")
-		line = strings.ReplaceAll(line, "_", "<em>")
-		line = strings.ReplaceAll(line, "<em><em>", "<em>")
-		line = strings.ReplaceAll(line, "</em>", "</em>")
-		// 链接 [text](url)
-		for strings.Contains(line, "[") && strings.Contains(line, "](") {
-			start := strings.Index(line, "[")
-			mid := strings.Index(line, "](")
-			end := strings.Index(line, ")")
-			if start < mid && mid < end {
-				linkText := line[start+1 : mid]
-				linkURL := line[mid+2 : end]
-				old := fmt.Sprintf("[%s](%s)", linkText, linkURL)
-				new := fmt.Sprintf("<a href='%s'>%s</a>", linkURL, linkText)
-				line = strings.Replace(line, old, new, 1)
-			} else {
-				break
-			}
-		}
-
-		result.WriteString(fmt.Sprintf("<p>%s</p>", line))
-	}
-
-	return result.String()
 }
