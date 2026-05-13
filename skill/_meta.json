@@ -1,6 +1,36 @@
 {
-  "ownerId": "memobird",
-  "slug": "memobird",
-  "version": "1.0.0",
-  "publishedAt": 1776735627000
+	"ownerId": "woodcoal",
+	"slug": "memobird",
+	"name": "memobird",
+	"displayName": "咕咕机打印",
+	"description": "咕咕机云打印服务的 skill，用于管理咕咕机设备的打印任务。支持文本打印、Markdown 转 HTML 打印、二维码打印、图片打印和设备管理。",
+	"version": "1.0.0",
+	"publishedAt": 1776735627000,
+	"repository": "https://github.com/woodcoal/memobird",
+	"license": "MIT",
+	"author": "木炭 (woodcoal)",
+	"tags": ["memobird", "咕咕机", "打印", "printer", "cloud-print", "markdown", "qrcode"],
+	"categories": ["productivity", "tools"],
+	"languages": ["zh-CN"],
+	"platforms": ["windows", "macos", "linux"],
+	"architectures": ["amd64", "arm64"],
+	"entrypoint": "cli/memobird",
+	"commands": [
+		{
+			"name": "login",
+			"description": "登录咕咕机账户"
+		},
+		{
+			"name": "status",
+			"description": "查看登录状态和设备列表"
+		},
+		{
+			"name": "print",
+			"description": "打印文本到咕咕机"
+		},
+		{
+			"name": "config",
+			"description": "查看或修改配置"
+		}
+	]
 }

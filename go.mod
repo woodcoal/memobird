@@ -1,5 +1,11 @@
 module memobird
 
+// Memobird CLI - 咕咕机跨平台命令行工具
+// 仓库地址: https://github.com/woodcoal/memobird
+// 作者: 木炭 (woodcoal)
+// 许可证: MIT License
+// Copyright (c) 2025 木炭 (woodcoal). All rights reserved.
+
 go 1.21
 
 require (
