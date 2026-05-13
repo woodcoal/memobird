@@ -1,5 +1,9 @@
 #!/bin/bash
-# 咕咕机 CLI 跨平台编译脚本
+# Memobird CLI - 咕咕机跨平台命令行工具
+# 仓库地址: https://github.com/woodcoal/memobird
+# 作者: 木炭 (woodcoal)
+# 许可证: MIT License
+# Copyright (c) 2025 木炭 (woodcoal). All rights reserved.
 
 OUTPUT_DIR=cli
 mkdir -p "$OUTPUT_DIR"

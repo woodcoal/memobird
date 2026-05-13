@@ -1,3 +1,9 @@
+// Memobird CLI - 咕咕机跨平台命令行工具
+// 仓库地址: https://github.com/woodcoal/memobird
+// 作者: 木炭 (woodcoal)
+// 许可证: MIT License
+// Copyright (c) 2025 木炭 (woodcoal). All rights reserved.
+
 package internal
 
 import (
@@ -598,7 +604,7 @@ func IsCookiesValid(cookies string) bool {
 func MarkdownToHTML(content string) string {
 	extensions := parser.CommonExtensions | parser.Autolink | parser.Tables | parser.FencedCode | parser.Strikethrough
 	p := parser.NewWithExtensions(extensions)
-	
+
 	opts := html.RendererOptions{
 		Flags: html.CommonFlags,
 	}
